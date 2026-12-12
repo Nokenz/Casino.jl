@@ -39,7 +39,8 @@ export prop
 export dontcome
 export come
 export fig
-export point
+export pointingame
+export dontpointingame
 
 include("craps.jl")
 
