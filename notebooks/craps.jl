@@ -5,170 +5,147 @@ try; import KaimonSlate; catch; error("This is a Kaimon Slate notebook — runni
 # New Notebook
 """
 
-#%% code id=187732
+#%% code id=39e2b3
+import WGLMakie
+import WGLMakie.Makie
 using Casino
 
-#%% code id=45bbef
-using WGLMakie
+#%% code id=1151f0
+function craps_app(; capital0::Int = 100, mise0::Int = 10)
+    WGLMakie.activate!()
 
-#%% code id=7ff7f3
-function lancer_interface_craps(solde_depart=100.0)
-    # 1. Initialisation du joueur
-    joueur = CrapsGamer(solde_depart, 20)
+    craps = CrapsGame()
+    gamer = CrapsGamer(capital0, mise0)
 
-    # 2. Création des Observables
-    obs_solde = Observable(joueur.capital)
-    obs_historique = Observable(Float64[joueur.capital])
-    #obs_dernier_lance = Observable([0, 0, 0, 0, 0])
-    obs_message = Observable("Prêt à lancer les dés !")
+    n_parties = Ref(0)
+    n_wins    = Ref(0)
+    log_lines = String[]
 
-    # 3. Création de la figure (élargie pour le côte à côte)
-    figC = Figure(size = (1300, 600))
+    # ---------- état observable ----------
+    pts       = Makie.Observable([Makie.Point2f(0, capital0)])
+    cols      = Makie.Observable(Any[:gray])
+    roll_txt  = Makie.Observable("-")
+    res_txt   = Makie.Observable("Choisis ton pari, puis clique sur Lancer")
+    res_col   = Makie.Observable(:gray40)
+    cap_txt   = Makie.Observable("Capital : $capital0")
+    stat_txt  = Makie.Observable("Parties : 0 | Victoires : 0")
+    log_txt   = Makie.Observable("")
 
-    # ==========================================
-    # --- COLONNE GAUCHE : PANNEAU DE CONTRÔLE
-    # ==========================================
-    panneau_gauche = figC[1, 1] = GridLayout(tellwidth=true)
+    figC = Makie.Figure(size = (1200, 700), fontsize = 16)
 
-    # Zone 1 : Jouer 1 partie
-    Makie.Label(panneau_gauche[1, 1], "Mise unitaire :", halign=:left)
-    slider_mise = Makie.Slider(panneau_gauche[1, 2], range = 1:1:50, startvalue = 5, width=150)
-    Makie.Label(panneau_gauche[1, 3], @lift("$($(slider_mise.value)) €"), halign=:left) 
-    btn_jouer = Makie.Button(panneau_gauche[2, 1:3], label = "Miser", buttoncolor = :lightblue)
+    # ---------- panneau de gauche : commandes ----------
+    ctrl = figC[1, 1] = Makie.GridLayout(tellheight = false)
+    Makie.Label(ctrl[1, 1], "CRAPS", fontsize = 32, font = :bold, tellwidth = false)
+    Makie.Label(ctrl[2, 1], "Pari", halign = :left, tellwidth = false)
+    side_menu = Makie.Menu(ctrl[3, 1], options = ["Pass line", "Don't pass"])
+    Makie.Label(ctrl[4, 1], "Pari complémentaire", halign = :left, tellwidth = false)
+    opt_menu = Makie.Menu(ctrl[5, 1], options = ["Point seul", "+ Come"])
+    Makie.Label(ctrl[6, 1], "Mise", halign = :left, tellwidth = false)
+    bet_box = Makie.Textbox(ctrl[7, 1], stored_string = string(mise0),
+                      placeholder = "10", validator = Int, width = 220)
+    btn_roll  = Makie.Button(ctrl[8, 1], label = "Lancer",
+                       buttoncolor = Makie.RGBf(0.04, 0.67, 0.14), labelcolor = :white)
+    btn_100   = Makie.Button(ctrl[9, 1], label = "Jouer x100")
+    btn_reset = Makie.Button(ctrl[10, 1], label = "Réinitialiser")
+    Makie.Label(ctrl[11, 1], cap_txt, fontsize = 24, font = :bold, tellwidth = false)
+    Makie.Label(ctrl[12, 1], stat_txt, fontsize = 14, color = :gray40, tellwidth = false)
+    Makie.rowgap!(ctrl, 10)
+    Makie.colsize!(figC.layout, 1, Makie.Fixed(260))
 
-    # Zone 2 : Simuler N parties
-    Makie.Label(panneau_gauche[3, 1], "Nb parties :", halign=:left)
-    slider_n = Makie.Slider(panneau_gauche[3, 2], range = 10:5:50, startvalue = 10, width=150)
-    Makie.Label(panneau_gauche[3, 3], @lift("$($(slider_n.value))"), halign=:left)
-    btn_jouer_n = Makie.Button(panneau_gauche[4, 1:3], label = "Simuler N parties", buttoncolor = :lightgreen)
+    # le menu complémentaire dépend du pari choisi
+    Makie.on(side_menu.selection) do s
+        opt_menu.options[] = s == "Pass line" ? ["Point seul", "+ Come"] :
+                                                ["Point seul", "+ Don't come"]
+        opt_menu.i_selected[] = 1
+    end
 
-    # Zone 3 : Reset
-    btn_reset = Makie.Button(panneau_gauche[5, 1:3], label = "Réinitialiser la partie", buttoncolor = :lightcoral)
+    # ---------- panneau de droite : affichage ----------
+    right = figC[1, 2] = Makie.GridLayout()
+    Makie.Label(right[1, 1], "Dernier lancer (come-out)", fontsize = 14, color = :gray40)
+    Makie.Label(right[2, 1], roll_txt, fontsize = 90, font = :bold)
+    Makie.Label(right[3, 1], res_txt, fontsize = 22, color = res_col)
 
-    # Espace vide pour aérer entre les boutons et le texte
-    Makie.Label(panneau_gauche[6, 1:3], "", height=20) 
+    ax = Makie.Axis(right[4, 1], title = "Évolution du capital",
+              xlabel = "Partie", ylabel = "Capital")
+    Makie.hlines!(ax, [capital0], color = :gray, linestyle = :dash)
+    Makie.lines!(ax, pts, color = :steelblue, linewidth = 2)
+    Makie.scatter!(ax, pts, color = cols, markersize = 10, strokewidth = 1.5, strokecolor = :white)
 
-    # Zone 4 : Affichage des résultats en direct
-    Makie.Label(panneau_gauche[7, 1:3], @lift("Solde : $(round($(obs_solde), digits=2)) €"), fontsize = 24, font = :bold)
-    #Makie.Label(panneau_gauche[8, 1:3], @lift("Dés : $(join($(obs_dernier_lance), " - "))"), fontsize = 18)
-    Makie.Label(panneau_gauche[9, 1:3], obs_message, fontsize = 16, color = :purple)
+    Makie.Label(right[5, 1], log_txt, fontsize = 13, font = :regular,
+          halign = :left, justification = :left, tellwidth = false)
+    Makie.rowsize!(right, 4, Makie.Relative(0.55))
 
+    # ---------- logique ----------
+    signe(x) = x > 0 ? "+$x" : string(x)
 
-    # ==========================================
-    # --- COLONNE DROITE : BOUTONS
-    # ==========================================
-    panneau_droite= figC[1,3]
-    btn1 = Makie.Button(panneau_droite[1,2], label="pass line", tellwidth=false)
-    btn2 = Makie.Button(panneau_droite[2,2], label="don't pass", tellwidth=false)
-    #ici faudra un moyen de donner le pari (entre 1 et 6 sur un lancer de des)
-    btn3= Makie.Button(panneau_droite[3,2], label="prop", tellwidth=false)
-    btn4= Makie.Button(panneau_droite[4,2],label="come", tellwidth=false)
-    btn5= Makie.Button(panneau_droite[5,2], label="don't come", tellwidth=false)
-    btnd=Makie.Button(panneau_droite[6,2], label="Lancer le des", tellwidth=false, buttoncolor= :red)
-    
-    ax = Axis(figC[1, 2], 
-              title = "Évolution du solde au fil du temps", 
-              xlabel = "Nombre de parties jouées", 
-              ylabel = "Solde (€)")
-    
-    lines!(ax, obs_historique, color = :blue, linewidth = 2)
-
-
-    # ==========================================
-    # --- LOGIQUE INTERACTIVE (Callbacks)
-    # ==========================================
-    on(btn_jouer.clicks) do _
-        mise = slider_mise.value[]
-        if joueur.capital >= mise
-            obs_message="vous pouvez parier"
-        else
-            obs_message[] = "❌ Solde insuffisant pour miser $(mise) € !"
+    function jouer!()
+        b = tryparse(Int, bet_box.stored_string[])
+        if b === nothing || b <= 0
+            res_txt[] = "Mise invalide"; res_col[] = :red
+            return false
         end
-    end
-
-    on(btnd.clicks) do _
-        craps=CrapsGame()
-        sumd=rand(craps)
-        obs_message[]="res dés= $(sumd)"
-    end
-
-    #MON PASS LINE
-    #on(btn1.clicks) do _
-        #pass line 
-        #if (count(btnd.clicks)>0)
-    #obs_message[]="pass line pas fait"
-     #   passline(craps,joueur)
-     #obs_message[]="pass line fait"   
-        #else
-        #obs_message="Vous n'avez pas lancé les dés"
-        #end
-    #end
-    
-    #TEST
-    on(btn1.clicks) do _
-    println("clic reçu")
-    try
-        craps=CrapsGame()
-        joueur, res= passline(craps, joueur)
-        obs_message[] = "jouer check: $(joueur) resultat : $(res)"
-    catch e
-        showerror(stdout, e, catch_backtrace())
-        obs_message[] = "erreur : $(sprint(showerror, e))"
-    end
-end
-
-    on(btn2.clicks) do _
-        #dont pass
-        if btnd.clicks>0
-            dontpass(a,joueur)
-            obs_message[]="dont pass fait $(a), $(joueur)"
-        else
-            obs_message="Vous n'avez pas lacé les dés"
+        if gamer.capital < b
+            res_txt[] = "Capital insuffisant : réinitialise la partie"; res_col[] = :red
+            return false
         end
+        gamer.bet = b
+        opt = opt_menu.i_selected[] - 1            # 0 = point seul, 1 = avec come
+        jeu = side_menu.i_selected[] == 1 ? passline : dontpass
+        _, r = jeu(craps, gamer, opt)
+
+        n_parties[] += 1
+        r.gain > 0 && (n_wins[] += 1)
+        push!(pts[], Makie.Point2f(n_parties[], gamer.capital))
+        push!(cols[], r.gain > 0 ? :seagreen : (r.gain < 0 ? :crimson : :gray))
+
+        roll_txt[] = string(r.sumd)
+        res_txt[]  = "$(strip(r.res))  ($(signe(r.gain)))"
+        res_col[]  = r.gain > 0 ? :seagreen : (r.gain < 0 ? :crimson : :gray40)
+
+        pushfirst!(log_lines, "#$(n_parties[])  [$(r.sumd)]  $(signe(r.gain))  $(strip(r.res))")
+        length(log_lines) > 6 && pop!(log_lines)
+        return true
     end
 
-    on(btn3.clicks) do _
-        #proposition (trouver comment mettre une zone à éditer)
-    obs_message[]="prop fait"
+    function rafraichir!()
+        notify(cols)
+        notify(pts)
+        Makie.autolimits!(ax)
+        cap_txt[]  = "Capital : $(gamer.capital)"
+        stat_txt[] = "Parties : $(n_parties[]) | Victoires : $(n_wins[])"
+        log_txt[]  = join(log_lines, "\n")
     end
 
-    on(btn4.clicks) do _
-        #come bet
-        if btnd.clicks>0
-            come(a,joueur)
-            obs_message[]="come bet: $(a), $(joueur)"
-         else
-            obs_message="Vous n'avez pas lacé les dés"
-        end   
+    Makie.on(btn_roll.clicks) do _
+        jouer!()
+        rafraichir!()
     end
 
-    on(btn5.clicks) do _
-        #don't come bet
-        if btnd.clicks>0
-            dontcome(a, joueur)
-            obs_message[]="dont come bet: $(a), $(joueur)"
-        else
-            obs_message="Vous n'avez pas lacé les dés"
-        end  
+    Makie.on(btn_100.clicks) do _
+        for _ in 1:100
+            jouer!() || break
+        end
+        rafraichir!()
     end
 
-    on(btn_reset.clicks) do _
-        joueur.solde = solde_depart
-        joueur.nb_parties = 0
-
-        obs_solde[] = solde_depart
-        obs_historique[] = [solde_depart]
-        obs_dernier_lance[] = [0,0,0,0,0]
-        obs_message[] = "Prêt à lancer les dés !"
-        autolimits!(ax)
+    Makie.on(btn_reset.clicks) do _
+        gamer.capital = capital0
+        n_parties[] = 0
+        n_wins[] = 0
+        empty!(log_lines)
+        empty!(pts[]);  push!(pts[], Makie.Point2f(0, capital0))
+        empty!(cols[]); push!(cols[], :gray)
+        roll_txt[] = "-"
+        res_txt[]  = "Choisis ton pari, puis clique sur Lancer"
+        res_col[]  = :gray40
+        rafraichir!()
     end
-
     return figC
 end
 
-#%% code id=54ffd1
+#%% code id=51e2d4
 WGLMakie.activate!()
-figC=lancer_interface_craps(100.0)
+figC = craps_app()
 display(figC)
 
 # ╔═╡ Slate.config · per-notebook settings (Settings panel)
